@@ -1,0 +1,10 @@
+# Secrets — never commit
+SERVER.md
+homealone.pem
+*.pem
+
+# Claude Code local config (contains API token)
+.claude/
+
+# macOS
+.DS_Store
