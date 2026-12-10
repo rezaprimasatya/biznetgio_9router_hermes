@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily webhook analytics payload retention
+
+[Timer]
+# Daily at 03:17 local, persist across downtime/reboots.
+OnCalendar=*-*-* 03:17:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

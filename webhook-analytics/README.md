@@ -1,0 +1,124 @@
+# Webhook Analytics
+
+Logging proxy + SQLite store untuk semua aktivitas webhook inbound di VPS.
+
+## Arsitektur
+
+```
+internet → Caddy:443 → 127.0.0.1:8645 (webhook_logger.py) → 127.0.0.1:8644 (Hermes webhook)
+                                            │
+                                            └─→ /home/homealone/webhook-analytics/webhook_analytics.db
+```
+
+- `webhook_logger.py` — Python stdlib murni (tanpa dependency), independent dari Hermes,
+  survive `hermes update`. Bind loopback `127.0.0.1:8645`.
+- `retention.py` — purge kolom `payload` >30 hari (metadata tetap), dijalankan
+  `webhook-retention.timer` tiap hari 03:17 WIB.
+- Systemd unit: `webhook-logger.service` (`Restart=always`) + `webhook-retention.timer`.
+- Caddy `reverse_proxy` diarahkan ke `8645`, bukan `8644`.
+
+## Yang direkam (tabel `webhook_events`)
+
+| Kolom | Isi |
+|-------|-----|
+| `ts`, `ts_hour` | waktu terima (epoch + jam, buat GROUP BY cepat) |
+| `route` | `github` / `supabase` / `generic` — atau `(non-webhook)` untuk path di luar `/webhooks/*` |
+| `path` | path request lengkap (buat analisis probe/scanner) |
+| `method`, `source_ip` | metode + IP pengirim (via `X-Forwarded-For`) |
+| `delivery_id` | `X-GitHub-Delivery` / `webhook-id` / `X-Request-ID` |
+| `event_type` | `X-GitHub-Event` / `X-GitLab-Event` dll |
+| `payload_bytes`, `payload_hash` | ukuran + sha256 body (dedup tanpa simpan full) |
+| `http_status`, `outcome` | kode upstream + klasifikasi (`accepted`/`rejected`/…) |
+| `latency_ms` | waktu proses upstream |
+| `is_duplicate` | 1 bila `delivery_id` terulang dalam 24 jam (retry provider) |
+| `payload` | body penuh (UTF-8, best effort) — purge untuk retensi |
+
+`outcome` mapping: `202→accepted`, `404→rejected`, `429→rate_limited`, `≥500→upstream_error`.
+
+## Analytics queries (sudah jadi view)
+
+```sql
+-- Ringkasan per route (volume, accept rate, latency, dupes)
+SELECT * FROM v_route_summary;
+
+-- Volume per jam per route/outcome
+SELECT * FROM v_hourly ORDER BY ts_hour DESC LIMIT 40;
+
+-- Alasan penolakan (auth vs route vs rate-limit)
+SELECT * FROM v_rejections;
+
+-- Probe scanner: path non-webhook yang kena scan bot (/.env, /phpinfo.php, dll)
+SELECT * FROM v_top_probes LIMIT 20;
+```
+
+> View route analytics (`v_route_summary`, `v_hourly`, `v_rejections`) otomatis mengecualikan
+> `route='(non-webhook)'`, jadi probe bot internet **tidak** mengotori metrik webhook.
+> Probe tetap terekam (semua aktivitas tersimpan) dan bisa dipantau lewat `v_top_probes`.
+
+Contoh query ad-hoc:
+
+```sql
+-- 10 event terakhir
+SELECT ts, route, outcome, http_status, latency_ms, delivery_id
+FROM webhook_events ORDER BY id DESC LIMIT 10;
+
+-- Success rate 24 jam terakhir per route
+SELECT route,
+       COUNT(*) total,
+       SUM(outcome='accepted') accepted,
+       ROUND(100.0*SUM(outcome='accepted')/COUNT(*),1) pct
+FROM webhook_events
+WHERE ts > strftime('%s','now','-1 day')
+GROUP BY route;
+
+-- Latency p50/p95 per route
+SELECT route,
+       ROUND(AVG(latency_ms),1) avg_ms,
+       MAX(latency_ms) max_ms
+FROM webhook_events GROUP BY route;
+
+-- Sumber IP teratas (butuh X-Forwarded-For dari Caddy)
+SELECT source_ip, COUNT(*) n FROM webhook_events GROUP BY source_ip ORDER BY n DESC LIMIT 10;
+```
+
+## Operasi
+
+```bash
+# status
+systemctl status webhook-logger.service
+
+# restart
+sudo systemctl restart webhook-logger
+
+# lihat DB langsung (sqlite3 CLI tidak terpasang; pakai python3)
+python3 -c "import sqlite3; c=sqlite3.connect('/home/homealone/webhook-analytics/webhook_analytics.db'); \
+[print(r) for r in c.execute('SELECT * FROM v_route_summary')]"
+
+# retensi otomatis: timer harian (lihat di bawah)
+systemctl list-timers webhook-retention.timer --no-pager
+sudo systemctl start webhook-retention.service   # jalankan manual sekali
+sudo journalctl -u webhook-retention.service -n 5 --no-pager
+```
+
+### Retensi otomatis
+
+`webhook-retention.timer` menjalankan `retention.py` tiap hari 03:17 WIB
+(`Persistent=true`, jadi tetap jalan setelah reboot/downtime). Default: `payload`
+di-`NULL` untuk baris >30 hari; metadata (route, status, latency, hash, dll.) tetap.
+Override via env di service: `RETENTION_DAYS`.
+
+### Deploy (dari repo ini)
+
+```bash
+# scp logger + retention + unit ke VPS, enable timer, restart, smoke test
+./webhook-analytics/deploy.sh
+
+# override target/key bila perlu
+VPS=homealone@139.190.99.133 KEY=./homealone.pem ./webhook-analytics/deploy.sh
+```
+
+## Lokasi file
+
+- VPS: `/home/homealone/webhook-analytics/{webhook_logger.py,retention.py}` (+ `.db` hasilnya)
+- Unit: `/etc/systemd/system/webhook-{logger.service,retention.service,retention.timer}`
+- Repo ini: `webhook-analytics/` — source of truth; update via `./webhook-analytics/deploy.sh`
