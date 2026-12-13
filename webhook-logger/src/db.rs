@@ -49,7 +49,25 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch(SCHEMA)?;
+    migrate(&conn)?;
     Ok(conn)
+}
+
+/// Additive migrations for databases created by the Python logger or an older
+/// Rust build. `CREATE TABLE IF NOT EXISTS` never adds columns, so the queue
+/// marker is added explicitly and the index is only created once it exists.
+fn migrate(conn: &Connection) -> Result<()> {
+    let columns: Vec<String> = conn
+        .prepare("PRAGMA table_info(webhook_events)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !columns.iter().any(|name| name == "synced") {
+        conn.execute_batch(
+            "ALTER TABLE webhook_events ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_events_synced ON webhook_events(synced);")?;
+    Ok(())
 }
 
 /// Spawn the single writer thread. All writes are serialized through one

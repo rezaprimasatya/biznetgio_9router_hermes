@@ -7,6 +7,7 @@ use webhook_logger::config::Config;
 use webhook_logger::db;
 use webhook_logger::proxy::{self, AppState};
 use webhook_logger::retention;
+use webhook_logger::sync::{self, SyncConfig};
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -14,6 +15,15 @@ fn main() -> Result<()> {
         Some("retain") => {
             let cfg = Config::from_env()?;
             retention::run(&cfg, retention_days(args)?)
+        }
+        Some("sync-supabase") => {
+            let cfg = Config::from_env()?;
+            let supabase = SyncConfig::from_env()?;
+            block_on_current(sync::run(&cfg.db_path, &supabase)).map(|_| ())
+        }
+        Some("truncate-synced") => {
+            let cfg = Config::from_env()?;
+            sync::truncate_synced(&cfg.db_path).map(|_| ())
         }
         Some("serve") | None => serve(),
         Some("--help") | Some("-h") => {
@@ -29,6 +39,16 @@ fn serve() -> Result<()> {
         .enable_all()
         .build()?
         .block_on(serve_async())
+}
+
+fn block_on_current<F, T>(future: F) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(future)
 }
 
 async fn serve_async() -> Result<()> {
@@ -122,9 +142,13 @@ async fn shutdown_signal() {
 }
 
 fn usage() -> &'static str {
-    "usage: webhook-logger [serve|retain [--days N]]\n\n\
-     serve   run the analytics proxy (default)\n\
-     retain  purge stored payloads older than N days (default 30, or RETENTION_DAYS)\n\n\
+    "usage: webhook-logger [serve|retain [--days N]|sync-supabase|truncate-synced]\n\n\
+     serve            run the analytics proxy (default)\n\
+     retain           purge stored payloads older than N days (default 30, or RETENTION_DAYS)\n\
+     sync-supabase    upsert unsynced rows to Supabase and delete them locally on success\n\
+     truncate-synced  delete rows already confirmed by Supabase (daily safety net)\n\n\
      env: WEBHOOK_BIND, WEBHOOK_UPSTREAM, WEBHOOK_DB,\n\
-          WEBHOOK_MAX_BODY, WEBHOOK_PAYLOAD_STORE_MAX"
+          WEBHOOK_MAX_BODY, WEBHOOK_PAYLOAD_STORE_MAX\n\
+          SUPABASE_URL, SUPABASE_SERVICE_KEY, SUPABASE_TABLE,\n\
+          SUPABASE_SYNC_BATCH, SUPABASE_SYNC_MAX_BYTES"
 }

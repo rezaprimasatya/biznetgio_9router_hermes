@@ -1,5 +1,5 @@
 [Unit]
-Description=Webhook analytics payload retention (NULL payload older than 30d)
+Description=Webhook analytics daily maintenance (payload retention + synced-row truncate)
 After=webhook-logger.service
 
 [Service]
@@ -8,6 +8,9 @@ User=homealone
 Group=homealone
 Environment=WEBHOOK_DB=/home/homealone/webhook-analytics/webhook_analytics.db
 ExecStart=/home/homealone/webhook-analytics/webhook-logger retain --days 30
+# Safety net: remove rows whose Supabase upsert succeeded but whose immediate
+# local delete did not (interrupted sync). Unsynced rows are never touched.
+ExecStart=/home/homealone/webhook-analytics/webhook-logger truncate-synced
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

@@ -1,0 +1,24 @@
+[Unit]
+Description=Webhook analytics: sync local SQLite queue to Supabase
+Documentation=file:/home/homealone/webhook-analytics/README.md
+After=network-online.target webhook-logger.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=homealone
+Group=homealone
+Environment=WEBHOOK_DB=/home/homealone/webhook-analytics/webhook_analytics.db
+# 0600, contains SUPABASE_URL + SUPABASE_SERVICE_KEY. Never commit it.
+EnvironmentFile=/home/homealone/webhook-analytics/supabase.env
+ExecStart=/home/homealone/webhook-analytics/webhook-logger sync-supabase
+TimeoutStartSec=180
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/homealone/webhook-analytics
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

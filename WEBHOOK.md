@@ -6,10 +6,10 @@ Generic inbound webhook receiver milik Hermes gateway, aktif di VPS `139.190.99.
 
 - **URL publik**: `https://dolphinpapayas.duckdns.org` (HTTPS via Caddy + Let's Encrypt)
 - **Listener**: `127.0.0.1:8644` (loopback; Hermes webhook)
-- **Analytics layer**: `127.0.0.1:8645` (`webhook-logger.service`, Rust static binary) → log ke SQLite → forward ke 8644
+- **Analytics layer**: `127.0.0.1:8645` (`webhook-logger.service`, Rust static binary) → log ke SQLite (queue) → forward ke 8644; `webhook-supabase-sync.timer` meng-upsert tiap 5 menit ke Supabase lalu menghapus baris lokal yang sudah dikonfirmasi
 - **Flow**: internet → Caddy:443 → `8645` (logger) → `8644` (Hermes)
 - **Config**: `/home/homealone/.hermes/config.yaml` → blok `platforms.webhook`
-- **Service**: `hermes-gateway.service` + `caddy.service` + `webhook-logger.service` (semua `Restart=always`) + `webhook-retention.timer` (purge payload >30d, harian)
+- **Service**: `hermes-gateway.service` + `caddy.service` + `webhook-logger.service` (semua `Restart=always`) + `webhook-retention.timer` (harian: purge payload >30d + truncate baris synced) + `webhook-supabase-sync.timer` (tiap 5 menit)
 - **Endpoint tiap route**: `POST https://dolphinpapayas.duckdns.org/webhooks/<route>`
 
 ## Route (multi-listener)

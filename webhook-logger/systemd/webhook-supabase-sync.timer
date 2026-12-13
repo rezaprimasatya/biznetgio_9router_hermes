@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic webhook analytics sync to Supabase (every 5 minutes)
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=5min
+AccuracySec=15s
+Unit=webhook-supabase-sync.service
+
+[Install]
+WantedBy=timers.target

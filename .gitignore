@@ -13,6 +13,9 @@ homealone.pem
 __pycache__/
 *.pyc
 
+# Supabase service-role credentials (VPS-local, mode 600)
+supabase.env
+
 # Rust build artifacts
 webhook-logger/target/
 webhook-logger/.docker-cargo/

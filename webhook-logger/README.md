@@ -22,8 +22,12 @@ internet → Caddy:443 → 127.0.0.1:8645 (webhook-logger serve) → 127.0.0.1:8
   `WEBHOOK_PAYLOAD_STORE_MAX` truncates only the stored `payload` text (the
   hash and byte count always cover the full body). Defaults 8 MiB / 2 MiB.
 - **Schema-compatible**: DDL (`src/schema.sql`) and views are byte-identical to
-  the Python version, so the existing DB, retention, and analytics queries keep
-  working. Migration is a binary swap.
+  the Python version, plus one additive `synced` column. Existing DBs are
+  migrated in place on startup; the binary swap keeps all 640+ baseline rows.
+- **SQLite is a durable queue, Supabase is history**: a timer upserts unsynced
+  rows via PostgREST and deletes only the rows Supabase acknowledged. Local
+  views therefore show only the still-unsynced window (≤ 5 minutes normally).
+  If Supabase is down, nothing is deleted and the next run retries.
 - **Retention is built in**: `webhook-logger retain --days 30` NULLs old payloads
   while keeping metadata (driven by the daily systemd timer).
 - **Ops friendly**: graceful SIGTERM/SIGINT shutdown (drains the writer queue),
@@ -58,8 +62,10 @@ and oversized body → 413 with no row.
 ## Run
 
 ```bash
-webhook-logger serve     # default
+webhook-logger serve             # default
 webhook-logger retain [--days N]
+webhook-logger sync-supabase     # upsert queue, delete acknowledged rows
+webhook-logger truncate-synced   # daily safety net for already-synced rows
 ```
 
 | Env | Default | Meaning |
@@ -70,9 +76,49 @@ webhook-logger retain [--days N]
 | `WEBHOOK_MAX_BODY` | `8388608` (8 MiB) | inbound body cap |
 | `WEBHOOK_PAYLOAD_STORE_MAX` | `2097152` (2 MiB) | stored payload prefix cap |
 | `RETENTION_DAYS` | `30` | default for `retain` |
+| `SUPABASE_URL` | — | project URL, required by `sync-supabase` |
+| `SUPABASE_SERVICE_KEY` | — | service-role key (server-side only) |
+| `SUPABASE_TABLE` | `webhook_events` | target PostgREST table |
+| `SUPABASE_SYNC_BATCH` | `200` | rows per upsert request (max 1000) |
+| `SUPABASE_SYNC_MAX_BYTES` | `8388608` (8 MiB) | soft cap per request body; large payloads shrink the batch |
+
+## Supabase sync (one-time setup)
+
+1. Run `supabase/schema.sql` in the Supabase SQL editor. It creates
+   `public.webhook_events` (same columns/views as SQLite), indexes, RLS with no
+   policies, and `v_route_summary` / `v_hourly` / `v_rejections` /
+   `v_top_probes`.
+2. On the VPS, create the 600 env file (never commit it):
+
+   ```bash
+   umask 077
+   cat >/home/homealone/webhook-analytics/supabase.env <<'EOF'
+   SUPABASE_URL=https://YOUR-PROJECT-REF.supabase.co
+   SUPABASE_SERVICE_KEY=YOUR-SERVICE-ROLE-KEY
+   EOF
+   chmod 600 /home/homealone/webhook-analytics/supabase.env
+   ```
+
+3. `sudo systemctl enable --now webhook-supabase-sync.timer` (deploy.sh does
+   this automatically once the env file exists).
+
+Every 5 minutes `sync-supabase` reads `synced = 0` rows in id order, POSTs them
+to `/rest/v1/webhook_events?on_conflict=id` with
+`Prefer: resolution=merge-duplicates,return=minimal`, and only on 2xx marks +
+deletes exactly that batch. A crash or HTTP error leaves the queue intact for
+the next run. The daily retention service additionally runs `truncate-synced`,
+which deletes rows marked synced whose immediate delete was interrupted — it
+never deletes unsynced rows.
+
+**ID caveat:** Supabase's primary key is the local `AUTOINCREMENT` id. Values
+are monotonic because `DELETE` never resets `sqlite_sequence`. Never recreate
+the SQLite DB (or reset that sequence) while the Supabase table is populated,
+or new ids would overwrite historical rows. Keeping the DB file across
+deploys (as `deploy.sh` does) is required.
 
 ## Deploy
 
 `../webhook-analytics/deploy.sh` builds the binary, uploads it to the VPS,
-installs `systemd/` units, restarts the service, and smoke-tests health. The DB
+installs `systemd/` units, restarts the service, and smoke-tests health. It
+enables the Supabase sync timer only when `supabase.env` already exists. The DB
 is never recreated or migrated destructively.

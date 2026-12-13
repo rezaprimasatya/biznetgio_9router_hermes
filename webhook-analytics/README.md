@@ -8,7 +8,9 @@ Implementasi aktif: **Rust** (`webhook-logger/`), binary statis tunggal.
 ```
 internet → Caddy:443 → 127.0.0.1:8645 (webhook-logger serve) → 127.0.0.1:8644 (Hermes webhook)
                                             │
-                                            └─→ /home/homealone/webhook-analytics/webhook_analytics.db
+                                            └─→ webhook_analytics.db (SQLite = queue lokal)
+                                                     │  tiap 5 menit (systemd timer)
+                                                     └─→ Supabase (history, views)
 ```
 
 - `webhook-logger` — Rust (axum + tokio + reqwest + rusqlite), static x86_64-musl,
@@ -16,12 +18,19 @@ internet → Caddy:443 → 127.0.0.1:8645 (webhook-logger serve) → 127.0.0.1:8
   Bind loopback `127.0.0.1:8645`. Request path hanya `try_send` ke bounded queue; DB
   ditulis satu thread writer (WAL, `synchronous=NORMAL`), jadi disk lambat tidak
   pernah memblokir webhook.
+- **Supabase sync** — `webhook-logger sync-supabase` (`webhook-supabase-sync.timer`,
+  tiap 5 menit) meng-upsert baris `synced=0` via PostgREST, lalu menghapus baris
+  yang **sudah dikonfirmasi 2xx** dari SQLite. Kalau Supabase down, tidak ada yang
+  dihapus dan run berikutnya retry. SQLite jadi antrean; history ada di Supabase.
 - `webhook-logger retain --days 30` — purge kolom `payload` (metadata tetap),
-  dijalankan `webhook-retention.timer` tiap hari 03:17 WIB.
+  dijalankan `webhook-retention.timer` tiap hari 03:17 WIB, bersama
+  `truncate-synced` (safety net baris yang sudah synced tapi gagal terhapus).
 - Systemd unit (repo: `webhook-logger/systemd/`): `webhook-logger.service`
-  (`Restart=always`, `MemoryMax=256M`, `ProtectSystem=strict`) + `webhook-retention.timer`.
+  (`Restart=always`, `MemoryMax=256M`, `ProtectSystem=strict`),
+  `webhook-retention.timer`, `webhook-supabase-sync.timer`.
 - Caddy `reverse_proxy` diarahkan ke `8645`, bukan `8644`.
-- Skema DB/views **identik** dengan versi Python, jadi DB & analytics lama tetap valid.
+- Skema & views sama dengan versi Python, plus satu kolom aditif `synced`
+  (migrasi in-place saat startup; baris lama tidak hilang).
 - `webhook_logger.py` / `retention.py` disimpan sebagai implementasi legacy untuk
   rollback; **tidak lagi di-deploy** oleh `deploy.sh`.
 
@@ -44,6 +53,11 @@ internet → Caddy:443 → 127.0.0.1:8645 (webhook-logger serve) → 127.0.0.1:8
 `outcome` mapping: `202→accepted`, `404→rejected`, `429→rate_limited`, `≥500→upstream_error`.
 
 ## Analytics queries (sudah jadi view)
+
+> Setelah Supabase sync aktif, SQLite lokal hanya berisi event yang belum
+> tersinkron (biasanya ≤5 menit). Untuk analitik historis, jalankan query yang
+> sama di **Supabase SQL editor** — `supabase/schema.sql` membuat tabel dan
+> keempat view identik. Contoh di bawah tetap valid untuk DB lokal/legacy.
 
 ```sql
 -- Ringkasan per route (volume, accept rate, latency, dupes)
@@ -106,7 +120,30 @@ python3 -c "import sqlite3; c=sqlite3.connect('/home/homealone/webhook-analytics
 systemctl list-timers webhook-retention.timer --no-pager
 sudo systemctl start webhook-retention.service   # jalankan manual sekali
 sudo journalctl -u webhook-retention.service -n 5 --no-pager
+
+# Supabase sync: cek timer, jalankan manual, lihat hasil
+systemctl status webhook-supabase-sync.timer
+sudo systemctl start webhook-supabase-sync.service
+sudo journalctl -u webhook-supabase-sync.service -n 20 --no-pager
 ```
+
+### Supabase sync
+
+Setup sekali:
+
+1. Jalankan `webhook-logger/supabase/schema.sql` di Supabase SQL editor.
+2. Buat `/home/homealone/webhook-analytics/supabase.env` (mode `600`) berisi
+   `SUPABASE_URL` dan `SUPABASE_SERVICE_KEY`; contoh di
+   `webhook-logger/supabase.env.example`. Service-role key **tidak boleh**
+   dicommit atau dipakai di client.
+3. `sudo systemctl enable --now webhook-supabase-sync.timer`.
+
+Env opsional: `SUPABASE_TABLE` (default `webhook_events`),
+`SUPABASE_SYNC_BATCH` (default 200, max 1000) dan `SUPABASE_SYNC_MAX_BYTES`
+(default 8 MiB; payload besar otomatis memperkecil batch). Upsert memakai
+`on_conflict=id` + `Prefer: resolution=merge-duplicates`, jadi retry aman.
+Jangan pernah recreate/reset DB SQLite selama tabel Supabase terisi: id lokal
+(`AUTOINCREMENT`, monoton) adalah primary key di Supabase.
 
 ### Retensi otomatis
 
@@ -114,6 +151,10 @@ sudo journalctl -u webhook-retention.service -n 5 --no-pager
 03:17 WIB (`Persistent=true`, jadi tetap jalan setelah reboot/downtime). Default:
 `payload` di-`NULL` untuk baris >30 hari; metadata (route, status, latency, hash,
 dll.) tetap. Override lewat flag `--days` atau env `RETENTION_DAYS`.
+
+Unit yang sama juga menjalankan `truncate-synced`: menghapus baris yang sudah
+ditandai synced bila penghapusan langsung setelah upsert sempat gagal (mis.
+proses terhenti). Baris yang belum synced **tidak pernah** disentuh.
 
 ### Deploy (dari repo ini)
 
@@ -130,8 +171,9 @@ VPS=homealone@139.190.99.133 KEY=./homealone.pem ./webhook-analytics/deploy.sh
 
 ## Lokasi file
 
-- VPS: `/home/homealone/webhook-analytics/{webhook-logger,webhook_analytics.db}`
+- VPS: `/home/homealone/webhook-analytics/{webhook-logger,webhook_analytics.db,supabase.env}`
   (legacy: `webhook_logger.py`, `retention.py`)
-- Unit: `/etc/systemd/system/webhook-{logger.service,retention.service,retention.timer}`
-- Repo: `webhook-logger/` (crate Rust + unit + build script), `webhook-analytics/` (docs + deploy)
+- Unit: `/etc/systemd/system/webhook-{logger.service,retention.service,retention.timer,supabase-sync.service,supabase-sync.timer}`
+- Repo: `webhook-logger/` (crate Rust + unit + build script + `supabase/schema.sql`),
+  `webhook-analytics/` (docs + deploy)
 - Build artefak: `webhook-logger/target/x86_64-unknown-linux-musl/release/webhook-logger`

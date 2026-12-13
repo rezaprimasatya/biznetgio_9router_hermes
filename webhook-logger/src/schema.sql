@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS webhook_events (
     outcome       TEXT    NOT NULL,              -- accepted|rejected|rate_limited|upstream_error|other
     latency_ms    REAL,
     is_duplicate  INTEGER NOT NULL DEFAULT 0,    -- 1 when delivery_id seen again within 24h
-    payload       TEXT                            -- full body (UTF-8, best effort); purge for retention
+    payload       TEXT,                           -- full body (UTF-8, best effort); purge for retention
+    synced        INTEGER NOT NULL DEFAULT 0     -- 1 after a confirmed Supabase upsert (local queue marker)
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_ts          ON webhook_events(ts);
