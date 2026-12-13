@@ -40,11 +40,20 @@ impl SyncConfig {
             .context("SUPABASE_URL is required (e.g. https://project.supabase.co)")?
             .trim_end_matches('/')
             .to_string();
-        let key = std::env::var("SUPABASE_SERVICE_KEY")
-            .or_else(|_| std::env::var("SUPABASE_KEY"))
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .context("SUPABASE_SERVICE_KEY is required")?;
+        // Accept both the current Supabase naming (`sb_secret_...`) and the
+        // legacy service_role JWT variable names.
+        let key = [
+            "SUPABASE_SERVICE_KEY",
+            "SUPABASE_SECRET_KEY",
+            "SUPABASE_SERVICE_ROLE_KEY",
+            "SUPABASE_KEY",
+        ]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .filter(|v| !v.trim().is_empty())
+        .context(
+            "SUPABASE_SERVICE_KEY (or SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY) is required",
+        )?;
         let table =
             std::env::var("SUPABASE_TABLE").unwrap_or_else(|_| "webhook_events".to_string());
         if table.is_empty() || !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {

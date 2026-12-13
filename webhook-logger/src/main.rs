@@ -149,6 +149,6 @@ fn usage() -> &'static str {
      truncate-synced  delete rows already confirmed by Supabase (daily safety net)\n\n\
      env: WEBHOOK_BIND, WEBHOOK_UPSTREAM, WEBHOOK_DB,\n\
           WEBHOOK_MAX_BODY, WEBHOOK_PAYLOAD_STORE_MAX\n\
-          SUPABASE_URL, SUPABASE_SERVICE_KEY, SUPABASE_TABLE,\n\
+          SUPABASE_URL, SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_KEY), SUPABASE_TABLE,\n\
           SUPABASE_SYNC_BATCH, SUPABASE_SYNC_MAX_BYTES"
 }

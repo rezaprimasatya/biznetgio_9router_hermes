@@ -133,9 +133,10 @@ Setup sekali:
 
 1. Jalankan `webhook-logger/supabase/schema.sql` di Supabase SQL editor.
 2. Buat `/home/homealone/webhook-analytics/supabase.env` (mode `600`) berisi
-   `SUPABASE_URL` dan `SUPABASE_SERVICE_KEY`; contoh di
-   `webhook-logger/supabase.env.example`. Service-role key **tidak boleh**
-   dicommit atau dipakai di client.
+   `SUPABASE_URL` dan secret key — `SUPABASE_SECRET_KEY` (`sb_secret_...`, format
+   baru Supabase) atau `SUPABASE_SERVICE_KEY` (JWT service_role legacy); contoh di
+   `webhook-logger/supabase.env.example`. Key **tidak boleh** dicommit atau
+   dipakai di client.
 3. `sudo systemctl enable --now webhook-supabase-sync.timer`.
 
 Env opsional: `SUPABASE_TABLE` (default `webhook_events`),

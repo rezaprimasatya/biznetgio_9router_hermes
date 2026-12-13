@@ -77,7 +77,7 @@ webhook-logger truncate-synced   # daily safety net for already-synced rows
 | `WEBHOOK_PAYLOAD_STORE_MAX` | `2097152` (2 MiB) | stored payload prefix cap |
 | `RETENTION_DAYS` | `30` | default for `retain` |
 | `SUPABASE_URL` | — | project URL, required by `sync-supabase` |
-| `SUPABASE_SERVICE_KEY` | — | service-role key (server-side only) |
+| `SUPABASE_SECRET_KEY` / `SUPABASE_SERVICE_KEY` | — | secret/service-role key (server-side only; either name works) |
 | `SUPABASE_TABLE` | `webhook_events` | target PostgREST table |
 | `SUPABASE_SYNC_BATCH` | `200` | rows per upsert request (max 1000) |
 | `SUPABASE_SYNC_MAX_BYTES` | `8388608` (8 MiB) | soft cap per request body; large payloads shrink the batch |
@@ -94,7 +94,7 @@ webhook-logger truncate-synced   # daily safety net for already-synced rows
    umask 077
    cat >/home/homealone/webhook-analytics/supabase.env <<'EOF'
    SUPABASE_URL=https://YOUR-PROJECT-REF.supabase.co
-   SUPABASE_SERVICE_KEY=YOUR-SERVICE-ROLE-KEY
+   SUPABASE_SECRET_KEY=sb_secret_...        # or SUPABASE_SERVICE_KEY=<legacy JWT>
    EOF
    chmod 600 /home/homealone/webhook-analytics/supabase.env
    ```
