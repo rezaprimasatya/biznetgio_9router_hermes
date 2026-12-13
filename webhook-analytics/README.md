@@ -1,21 +1,29 @@
 # Webhook Analytics
 
 Logging proxy + SQLite store untuk semua aktivitas webhook inbound di VPS.
+Implementasi aktif: **Rust** (`webhook-logger/`), binary statis tunggal.
 
 ## Arsitektur
 
 ```
-internet → Caddy:443 → 127.0.0.1:8645 (webhook_logger.py) → 127.0.0.1:8644 (Hermes webhook)
+internet → Caddy:443 → 127.0.0.1:8645 (webhook-logger serve) → 127.0.0.1:8644 (Hermes webhook)
                                             │
                                             └─→ /home/homealone/webhook-analytics/webhook_analytics.db
 ```
 
-- `webhook_logger.py` — Python stdlib murni (tanpa dependency), independent dari Hermes,
-  survive `hermes update`. Bind loopback `127.0.0.1:8645`.
-- `retention.py` — purge kolom `payload` >30 hari (metadata tetap), dijalankan
-  `webhook-retention.timer` tiap hari 03:17 WIB.
-- Systemd unit: `webhook-logger.service` (`Restart=always`) + `webhook-retention.timer`.
+- `webhook-logger` — Rust (axum + tokio + reqwest + rusqlite), static x86_64-musl,
+  satu binary tanpa dependency runtime. Independent dari Hermes, survive `hermes update`.
+  Bind loopback `127.0.0.1:8645`. Request path hanya `try_send` ke bounded queue; DB
+  ditulis satu thread writer (WAL, `synchronous=NORMAL`), jadi disk lambat tidak
+  pernah memblokir webhook.
+- `webhook-logger retain --days 30` — purge kolom `payload` (metadata tetap),
+  dijalankan `webhook-retention.timer` tiap hari 03:17 WIB.
+- Systemd unit (repo: `webhook-logger/systemd/`): `webhook-logger.service`
+  (`Restart=always`, `MemoryMax=256M`, `ProtectSystem=strict`) + `webhook-retention.timer`.
 - Caddy `reverse_proxy` diarahkan ke `8645`, bukan `8644`.
+- Skema DB/views **identik** dengan versi Python, jadi DB & analytics lama tetap valid.
+- `webhook_logger.py` / `retention.py` disimpan sebagai implementasi legacy untuk
+  rollback; **tidak lagi di-deploy** oleh `deploy.sh`.
 
 ## Yang direkam (tabel `webhook_events`)
 
@@ -102,16 +110,19 @@ sudo journalctl -u webhook-retention.service -n 5 --no-pager
 
 ### Retensi otomatis
 
-`webhook-retention.timer` menjalankan `retention.py` tiap hari 03:17 WIB
-(`Persistent=true`, jadi tetap jalan setelah reboot/downtime). Default: `payload`
-di-`NULL` untuk baris >30 hari; metadata (route, status, latency, hash, dll.) tetap.
-Override via env di service: `RETENTION_DAYS`.
+`webhook-retention.timer` menjalankan `webhook-logger retain --days 30` tiap hari
+03:17 WIB (`Persistent=true`, jadi tetap jalan setelah reboot/downtime). Default:
+`payload` di-`NULL` untuk baris >30 hari; metadata (route, status, latency, hash,
+dll.) tetap. Override lewat flag `--days` atau env `RETENTION_DAYS`.
 
 ### Deploy (dari repo ini)
 
 ```bash
-# scp logger + retention + unit ke VPS, enable timer, restart, smoke test
+# build static musl (Docker) + upload binary/unit + enable timer + restart + smoke test
 ./webhook-analytics/deploy.sh
+
+# pakai binary hasil build terakhir (tanpa rebuild)
+SKIP_BUILD=1 ./webhook-analytics/deploy.sh
 
 # override target/key bila perlu
 VPS=homealone@139.190.99.133 KEY=./homealone.pem ./webhook-analytics/deploy.sh
@@ -119,6 +130,8 @@ VPS=homealone@139.190.99.133 KEY=./homealone.pem ./webhook-analytics/deploy.sh
 
 ## Lokasi file
 
-- VPS: `/home/homealone/webhook-analytics/{webhook_logger.py,retention.py}` (+ `.db` hasilnya)
+- VPS: `/home/homealone/webhook-analytics/{webhook-logger,webhook_analytics.db}`
+  (legacy: `webhook_logger.py`, `retention.py`)
 - Unit: `/etc/systemd/system/webhook-{logger.service,retention.service,retention.timer}`
-- Repo ini: `webhook-analytics/` — source of truth; update via `./webhook-analytics/deploy.sh`
+- Repo: `webhook-logger/` (crate Rust + unit + build script), `webhook-analytics/` (docs + deploy)
+- Build artefak: `webhook-logger/target/x86_64-unknown-linux-musl/release/webhook-logger`

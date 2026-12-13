@@ -6,7 +6,7 @@ Generic inbound webhook receiver milik Hermes gateway, aktif di VPS `139.190.99.
 
 - **URL publik**: `https://dolphinpapayas.duckdns.org` (HTTPS via Caddy + Let's Encrypt)
 - **Listener**: `127.0.0.1:8644` (loopback; Hermes webhook)
-- **Analytics layer**: `127.0.0.1:8645` (`webhook-logger.service`) → log ke SQLite → forward ke 8644
+- **Analytics layer**: `127.0.0.1:8645` (`webhook-logger.service`, Rust static binary) → log ke SQLite → forward ke 8644
 - **Flow**: internet → Caddy:443 → `8645` (logger) → `8644` (Hermes)
 - **Config**: `/home/homealone/.hermes/config.yaml` → blok `platforms.webhook`
 - **Service**: `hermes-gateway.service` + `caddy.service` + `webhook-logger.service` (semua `Restart=always`) + `webhook-retention.timer` (purge payload >30d, harian)
@@ -61,8 +61,8 @@ Caddy reverse proxy aktif:
 - Domain DuckDNS: `dolphinpapayas.duckdns.org` → `139.190.99.133`
 - Caddy di `/etc/caddy/Caddyfile`: `reverse_proxy 127.0.0.1:8645`, auto-HTTPS (Let's Encrypt)
 - Listener Hermes tetap loopback `127.0.0.1:8644` — Caddy yang menghadap internet (jangan ubah `host` ke `0.0.0.0`)
-- Logger analytics: `/home/homealone/webhook-analytics/webhook_logger.py` (bind 8645), DB `webhook_analytics.db`
-- Retensi otomatis: `retention.py` + `webhook-retention.timer` (payload >30d → NULL, metadata tetap)
+- Logger analytics: `/home/homealone/webhook-analytics/webhook-logger` (Rust static, bind 8645), DB `webhook_analytics.db`
+- Retensi otomatis: `webhook-logger retain --days 30` + `webhook-retention.timer` (payload >30d → NULL, metadata tetap)
 - Deploy/update: `./webhook-analytics/deploy.sh` (scp + enable timer + restart + smoke test)
 - Detail analytics lihat `webhook-analytics/README.md`
 - Reload: `sudo systemctl reload caddy` / restart: `sudo systemctl restart caddy`

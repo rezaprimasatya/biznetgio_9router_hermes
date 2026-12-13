@@ -1,9 +1,0 @@
-[Unit]
-Description=Webhook analytics payload retention (NULL payload older than 30d)
-After=webhook-logger.service
-
-[Service]
-Type=oneshot
-User=homealone
-Group=homealone
-ExecStart=/usr/bin/python3 /home/homealone/webhook-analytics/retention.py

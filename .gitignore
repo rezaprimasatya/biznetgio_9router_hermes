@@ -12,3 +12,7 @@ homealone.pem
 # Python
 __pycache__/
 *.pyc
+
+# Rust build artifacts
+webhook-logger/target/
+webhook-logger/.docker-cargo/

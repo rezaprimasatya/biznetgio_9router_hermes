@@ -1,0 +1,39 @@
+[Unit]
+Description=Webhook analytics proxy (Caddy -> Hermes) [Rust]
+After=network.target hermes-gateway.service
+Wants=network.target
+
+[Service]
+Type=simple
+User=homealone
+Group=homealone
+WorkingDirectory=/home/homealone/webhook-analytics
+Environment=WEBHOOK_BIND=127.0.0.1:8645
+Environment=WEBHOOK_UPSTREAM=http://127.0.0.1:8644
+Environment=WEBHOOK_DB=/home/homealone/webhook-analytics/webhook_analytics.db
+Environment=WEBHOOK_MAX_BODY=8388608
+Environment=WEBHOOK_PAYLOAD_STORE_MAX=2097152
+ExecStart=/home/homealone/webhook-analytics/webhook-logger serve
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+
+# Low-footprint hardening: single static binary, loopback only, DB dir writable.
+MemoryMax=256M
+TasksMax=64
+LimitNOFILE=4096
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/homealone/webhook-analytics
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
